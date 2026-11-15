@@ -5767,7 +5767,8 @@ document.addEventListener('DOMContentLoaded', () => {
 	// AsuraScans' rotating -<hash> left out).
 	const ADD_PREVIEW_SOURCES = [
 		{ label: 'MangaDex', pattern: new RegExp(`^(?:https?://)?(?:www\\.)?(mangadex\\.org/title/${UUID_PATTERN}.*)$`, 'i'), id: new RegExp(`/title/(${UUID_PATTERN})`, 'i') },
-		{ label: 'Kagane', pattern: new RegExp(`^(?:https?://)?(?:www\\.)?(kagane\\.[a-z]{2,10}/series/${UUID_PATTERN}.*)$`, 'i'), id: new RegExp(`/series/(${UUID_PATTERN})`, 'i') },
+		// /series/<uuid>, or (since 2026-11) /series/<title-slug>-<uuid>
+		{ label: 'Kagane', pattern: new RegExp(`^(?:https?://)?(?:www\\.)?(kagane\\.[a-z]{2,10}/series/(?:[A-Za-z0-9-]*-)?${UUID_PATTERN}(?=[/?#]|$).*)$`, 'i'), id: new RegExp(`/series/(?:[A-Za-z0-9-]*-)?(${UUID_PATTERN})(?=[/?#]|$)`, 'i') },
 		{ label: 'Atsumaru', pattern: /^(?:https?:\/\/)?(?:www\.)?(atsu\.moe\/(?:manga|read)\/[A-Za-z0-9_-]+.*)$/i, id: /\/(?:manga|read)\/([A-Za-z0-9_-]+)/ },
 		{ label: 'AsuraScans', pattern: /^(?:https?:\/\/)?(?:www\.)?(asurascans\.com\/comics\/[A-Za-z0-9-]+.*)$/i, id: /\/comics\/([A-Za-z0-9-]+?)(?:-[0-9a-f]{8})?(?=[\/?#]|$)/i },
 		{ label: 'HiveToons', pattern: /^(?:https?:\/\/)?(?:www\.)?(hivetoons\.org\/series\/[A-Za-z0-9-]+.*)$/i, id: /\/series\/([A-Za-z0-9-]+)/ },

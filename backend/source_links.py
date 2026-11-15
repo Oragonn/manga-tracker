@@ -36,6 +36,11 @@ KAGANE_DEFAULT_DOMAIN = 'kagane.si'
 KAGANE_KNOWN_DOMAINS = ('kagane.si', 'kagane.org', 'kagane.cx', 'kagane.moe', 'kagane.net', 'kagane.to')
 # Any Kagane host - a mirror that appears later is recognised without a code change
 KAGANE_HOST_PATTERN = r'kagane\.[a-z]{2,10}'
+# What comes between the host and a series' UUID. Kagane's links used to be
+# /series/<uuid>; since 2026-11 the site links /series/<title-slug>-<uuid>
+# (the same series - the API still takes the bare UUID). The slug can't hold
+# a "/", so /series/similar/<id> cross-links still don't match.
+KAGANE_SERIES_PATH = r'/series/(?:[A-Za-z0-9-]*-)?'
 _KAGANE_DOMAIN = re.compile(r'^' + KAGANE_HOST_PATTERN + r'$')
 _KAGANE_HOST = re.compile(r'^(?:https?://)?(?:www\.)?' + KAGANE_HOST_PATTERN + r'(?=[/?#:]|$)', re.I)
 
@@ -133,7 +138,8 @@ def is_kagane_url(url):
 # (source_type, pattern capturing that site's own series id)
 _PATTERNS = [
     ('mangadex', re.compile(_PREFIX + r'mangadex\.org/(?:title|manga)/(' + _UUID + ')', re.I)),
-    ('kagane', re.compile(_PREFIX + KAGANE_HOST_PATTERN + r'/series/(' + _UUID + ')', re.I)),
+    # /series/<uuid>, or since 2026-11 /series/<title-slug>-<uuid>
+    ('kagane', re.compile(_PREFIX + KAGANE_HOST_PATTERN + KAGANE_SERIES_PATH + r'(' + _UUID + r')(?=[/?#]|$)', re.I)),
     # atsu.moe redirects a series link straight to the latest chapter, so a
     # /read/<series>/<chapter> link identifies the same series too.
     ('atsu', re.compile(_PREFIX + r'atsu\.moe/(?:manga|read)/([A-Za-z0-9_-]+)', re.I)),

@@ -261,7 +261,8 @@
   const UUID = '[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}';
   const LINK_PATTERNS = [
     ['mangadex', new RegExp(LINK_PREFIX + 'mangadex\\.org/(?:title|manga)/(' + UUID + ')', 'i')],
-    ['kagane', new RegExp(LINK_PREFIX + 'kagane\\.[a-z]{2,10}/series/(' + UUID + ')', 'i')],
+    // /series/<uuid>, or (since 2026-11) /series/<title-slug>-<uuid>
+    ['kagane', new RegExp(LINK_PREFIX + 'kagane\\.[a-z]{2,10}/series/(?:[A-Za-z0-9-]*-)?(' + UUID + ')(?=[/?#]|$)', 'i')],
     ['atsu', new RegExp(LINK_PREFIX + 'atsu\\.moe/(?:manga|read)/([A-Za-z0-9_-]+)', 'i')],
     ['asura', new RegExp(LINK_PREFIX + 'asurascans\\.com/comics/([A-Za-z0-9-]+)', 'i')],
     ['hive', new RegExp(LINK_PREFIX + 'hivetoons\\.org/series/([A-Za-z0-9-]+)', 'i')],

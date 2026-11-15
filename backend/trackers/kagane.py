@@ -3,20 +3,21 @@
 import re
 from ..camoufox_kagane import kagane_browser
 from ..tag_utils import merge_tag_lists
-from ..source_links import kagane_base, KAGANE_HOST_PATTERN
+from ..source_links import kagane_base, KAGANE_HOST_PATTERN, KAGANE_SERIES_PATH
 
 def extract_series_id(url):
     """Extract Kagane series ID from a series URL, e.g.
     https://kagane.si/series/019dda10-c2c5-7dc7-9128-387e20611e51
     (optionally followed by /reader/... for a chapter-reader link to the
-    same series). The UUID must come immediately after /series/ -- Kagane
+    same series), or since 2026-11 /series/<title-slug>-<uuid>. Only a
+    title slug may come between /series/ and the UUID -- Kagane
     also has non-series links under that prefix, e.g. /series/similar/{id}
     ("find similar series" cross-links, where {id} is a tracker_id, not a
     series_id) -- those are intentionally rejected rather than misparsed.
     """
     match = re.search(
-        r'https://' + KAGANE_HOST_PATTERN + r'/series/'
-        r'([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})',
+        r'https://' + KAGANE_HOST_PATTERN + KAGANE_SERIES_PATH +
+        r'([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})(?=[/?#]|$)',
         url
     )
     return match.group(1) if match else None
