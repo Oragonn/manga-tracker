@@ -22,6 +22,42 @@ def extract_series_id(url):
     )
     return match.group(1) if match else None
 
+
+# Kagane's old content_rating field, still read in case it comes back
+_OLD_RATINGS = {
+    'safe': 'safe',
+    'suggestive': 'mild',
+    'erotica': 'mature',
+    'pornographic': 'explicit',
+}
+
+
+def kagane_content_rating(meta):
+    """The tracker's rating (safe/mild/mature/explicit) for a Kagane series.
+
+    Kagane dropped its content_rating field in 2026-11, and with it gone every
+    series came out 'safe'. It now sends age_rating - "Safe", "FifteenPlus",
+    "EighteenPlus" - plus is_pornographic, which is what tells the old
+    pornographic (explicit) apart from erotica (mature): both are EighteenPlus.
+    Checked against series rated under the old field: same result for each.
+    An age rating not seen yet ("ThirteenPlus", "SixteenPlus"...) is placed by
+    the age written in it, not defaulted to safe."""
+    if meta.get('is_pornographic') is True:
+        return 'explicit'
+    age = re.sub(r'[\s_-]', '', (meta.get('age_rating') or '')).lower()
+    if age:
+        if age in ('safe', 'allages', 'everyone', 'none'):
+            return 'safe'
+        ages = {'thirteen': 13, 'fifteen': 15, 'sixteen': 16, 'seventeen': 17, 'eighteen': 18}
+        years = next((n for word, n in ages.items() if word in age), None)
+        if years is None:
+            digits = re.search(r'\d+', age)
+            years = int(digits.group()) if digits else None
+        if years is not None:
+            return 'mature' if years >= 18 else 'mild'
+        print(f"[Kagane] Unknown age_rating {meta.get('age_rating')!r} - treating it as safe")
+    return _OLD_RATINGS.get((meta.get('content_rating') or '').strip().lower(), 'safe')
+
 # Kagane lists announcements and author's notes among a series' books:
 # "Hiatus", "Hiatus Special", "Scheduled Break", "Hiatus Notice", "Special
 # Announcement", "Season 1 Afterword", "Creator's Note", "Annonce Anime". They
@@ -411,13 +447,7 @@ def get_series_info(series_id, with_gallery=False):
     raw_genres = meta.get('genres', [])
     clean_genres = [g for g in raw_genres if g not in ('Manhwa', 'Manhua', 'Manga')]
 
-    rating_map = {
-        'safe': 'safe',
-        'suggestive': 'mild',
-        'erotica': 'mature',
-        'pornographic': 'explicit',
-    }
-    content_rating = rating_map.get((meta.get('content_rating') or '').strip().lower(), 'safe')
+    content_rating = kagane_content_rating(meta)
 
     if 'Manhwa' in raw_genres:
         source_type = 'manhwa'

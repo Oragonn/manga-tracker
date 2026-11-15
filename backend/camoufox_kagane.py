@@ -484,7 +484,12 @@ class KaganeBrowserClient:
             # Kagane keeps its themes/tropes in a separate 'tags' list next
             # to 'genres' -- pass them through so kagane.py can merge both.
             'tags': [t.get('tag_name') for t in raw.get('tags', []) if t.get('tag_name')],
+            # content_rating (safe/suggestive/erotica/pornographic) is gone
+            # since 2026-11: Kagane now sends age_rating ("Safe",
+            # "FifteenPlus", "EighteenPlus") plus is_pornographic.
             'content_rating': raw.get('content_rating'),
+            'age_rating': raw.get('age_rating'),
+            'is_pornographic': raw.get('is_pornographic'),
             'cover_url': cover_url,
             'alternate_titles': [
                 {'title': t.get('title')}
