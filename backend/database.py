@@ -327,6 +327,7 @@ def record_source_success(source_id):
             UPDATE series_sources
             SET consecutive_failures = 0, last_error = NULL, last_failure_at = NULL
             WHERE id = ?
+              AND (consecutive_failures IS NOT 0 OR last_error IS NOT NULL OR last_failure_at IS NOT NULL)
         """, (source_id,))
     finally:
         release_db(conn)
@@ -1394,6 +1395,14 @@ def record_source_providers(source_type, site_id, chapter_counts):
     conn = get_db()
     try:
         cursor = conn.cursor()
+        # Unchanged since last time (nearly every scan): write nothing.
+        # last_seen isn't read anywhere, so it isn't worth a disk write per scan.
+        cursor.execute(
+            "SELECT name, chapter_count FROM source_providers WHERE source_type = ? AND site_id = ?",
+            (source_type, site_id)
+        )
+        if dict(cursor.fetchall()) == dict(chapter_counts):
+            return
         cursor.execute(
             "DELETE FROM source_providers WHERE source_type = ? AND site_id = ?",
             (source_type, site_id)

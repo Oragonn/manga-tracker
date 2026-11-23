@@ -3,6 +3,7 @@ import time
 import sqlite3
 import os
 import concurrent.futures
+from collections import Counter
 from datetime import datetime, timezone, timedelta
 from .database import get_db, release_db
 from .source_links import is_kagane_url
@@ -373,24 +374,51 @@ class MangaScheduler:
         sources weren't fetched, so it isn't any less due)."""
         cursor = conn.cursor()
         now = datetime.now(timezone.utc).isoformat().replace('+00:00', 'Z')
-        cursor.execute("DELETE FROM chapters WHERE series_id = ?", (series_id,))
-        for ch in chapters:
-            cursor.execute("""
-                INSERT INTO chapters (
-                    series_id, volume, raw_chapter, chapter_number,
-                    release_date, chapter_url, is_oneshot, source_type, provider
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """, (
-                series_id,
-                ch.get('volume'),
-                ch.get('raw_chapter', str(ch['chapter_number'])),
+        # Only touch the rows that changed. Nearly every scan finds the same
+        # list as last time, and rewriting all of a series' chapters on each
+        # of the ~20-30k scans a day was ~15 GB/day of disk writes for a
+        # 32 MB database. Rows are compared on every stored column; readers
+        # sort by chapter_number, so which row ids survive doesn't matter.
+        # volume/raw_chapter are TEXT columns: SQLite stores a number given
+        # for them as its text (Comix's volume 3.0 comes back "3.0"), so
+        # compare them as text too or such rows would never match.
+        def as_text(v):
+            return v if v is None or isinstance(v, str) else str(v)
+        wanted = Counter(
+            (
+                as_text(ch.get('volume')),
+                as_text(ch.get('raw_chapter', str(ch['chapter_number']))),
                 ch['chapter_number'],
                 ch['release_date'],
                 ch['chapter_url'],
                 int(ch.get('is_oneshot', False)),
                 ch.get('source_type'),
-                ch.get('provider')
-            ))
+                ch.get('provider'),
+            )
+            for ch in chapters
+        )
+        cursor.execute("""
+            SELECT id, volume, raw_chapter, chapter_number, release_date,
+                   chapter_url, is_oneshot, source_type, provider
+            FROM chapters WHERE series_id = ?
+        """, (series_id,))
+        stale_ids = []
+        for row in cursor.fetchall():
+            key = (row[1], row[2], row[3], row[4], row[5], int(row[6] or 0), row[7], row[8])
+            if wanted[key] > 0:
+                wanted[key] -= 1
+            else:
+                stale_ids.append(row[0])
+        if stale_ids:
+            cursor.executemany("DELETE FROM chapters WHERE id = ?", [(i,) for i in stale_ids])
+        new_rows = [(series_id, *key) for key, n in wanted.items() for _ in range(n)]
+        if new_rows:
+            cursor.executemany("""
+                INSERT INTO chapters (
+                    series_id, volume, raw_chapter, chapter_number,
+                    release_date, chapter_url, is_oneshot, source_type, provider
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """, new_rows)
         if chapters:
             latest_ch = max(ch['chapter_number'] for ch in chapters)
             latest_release = max(

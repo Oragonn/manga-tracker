@@ -102,13 +102,18 @@ def _prepare(source_type, related):
     return related
 
 
-def _save(source_type, results):
+def _save(source_type, results, refresh_checked_after=None):
     """Store what one site said for the tracked series in `results`
     ({series_id: [related]}, each related {id, url, relation, title, status,
     medium, created_at}): their relations from this site are
     replaced; a related series already known keeps its first_seen_at. For a
     series checked on this site for the first time, what's new to the list
-    is its starting point (is_initial), not "new"."""
+    is its starting point (is_initial), not "new".
+    Only what changed is written - a chapter scan reports the same relations
+    nearly every time, and rewriting them all on each of the day's thousands
+    of scans was wasted disk writes. refresh_checked_after (a timedelta):
+    leave a series' checked_at alone while it's younger than that (None:
+    always set it to now)."""
     if not results:
         return
     now = _now()
@@ -117,18 +122,24 @@ def _save(source_type, results):
     try:
         cursor = conn.cursor()
         series_ids = list(results)
-        checked_before = set()
+        checked_at = {}
+        links_before = {}
         for start in range(0, len(series_ids), 500):
             chunk = series_ids[start:start + 500]
             marks = ','.join('?' * len(chunk))
-            cursor.execute(f"SELECT series_id FROM related_checked WHERE source_type = ? AND series_id IN ({marks})",
+            cursor.execute(f"SELECT series_id, checked_at FROM related_checked WHERE source_type = ? AND series_id IN ({marks})",
                            [source_type, *chunk])
-            checked_before.update(row[0] for row in cursor.fetchall())
-            cursor.execute(f"DELETE FROM related_series_from WHERE source_type = ? AND series_id IN ({marks})",
+            checked_at.update(cursor.fetchall())
+            cursor.execute(f"SELECT series_id, related_id, relation FROM related_series_from WHERE source_type = ? AND series_id IN ({marks})",
                            [source_type, *chunk])
+            for series_id, related_id, relation in cursor.fetchall():
+                links_before.setdefault(series_id, set()).add((related_id, relation))
         for series_id, related in results.items():
-            initial = series_id not in checked_before
+            initial = series_id not in checked_at
+            links = set()
             for item in related:
+                # The WHERE makes a known related series with nothing new a
+                # no-op instead of a rewrite of its row.
                 cursor.execute("""
                     INSERT INTO related_series (source_type, source_id, url, title, cover_url, status, medium,
                                                 source_created_at, first_seen_at, is_initial)
@@ -140,16 +151,35 @@ def _save(source_type, results):
                         status = COALESCE(excluded.status, status),
                         medium = COALESCE(excluded.medium, medium),
                         source_created_at = COALESCE(excluded.source_created_at, source_created_at)
+                    WHERE url IS NOT excluded.url
+                       OR title IS NOT excluded.title
+                       OR cover_url IS NOT COALESCE(excluded.cover_url, cover_url)
+                       OR status IS NOT COALESCE(excluded.status, status)
+                       OR medium IS NOT COALESCE(excluded.medium, medium)
+                       OR source_created_at IS NOT COALESCE(excluded.source_created_at, source_created_at)
                 """, (source_type, item['id'], item['url'], item['title'], item.get('cover_url'), item.get('status'),
                       item.get('medium'), item.get('created_at'), now, 1 if initial else 0))
                 cursor.execute("SELECT id FROM related_series WHERE source_type = ? AND source_id = ?",
                                (source_type, item['id']))
-                related_id = cursor.fetchone()[0]
-                cursor.execute(
-                    "INSERT OR IGNORE INTO related_series_from (related_id, series_id, relation, source_type) VALUES (?, ?, ?, ?)",
-                    (related_id, series_id, item['relation'], source_type))
-            cursor.execute("INSERT OR REPLACE INTO related_checked (series_id, source_type, checked_at) VALUES (?, ?, ?)",
-                           (series_id, source_type, now))
+                links.add((cursor.fetchone()[0], item['relation']))
+            before = links_before.get(series_id, set())
+            cursor.executemany(
+                "DELETE FROM related_series_from WHERE related_id = ? AND series_id = ? AND relation = ? AND source_type = ?",
+                [(related_id, series_id, relation, source_type) for related_id, relation in before - links])
+            cursor.executemany(
+                "INSERT OR IGNORE INTO related_series_from (related_id, series_id, relation, source_type) VALUES (?, ?, ?, ?)",
+                [(related_id, series_id, relation, source_type) for related_id, relation in links - before])
+            last = checked_at.get(series_id)
+            fresh = False
+            if last and refresh_checked_after is not None:
+                try:
+                    at = datetime.strptime(last, '%Y-%m-%dT%H:%M:%SZ').replace(tzinfo=timezone.utc)
+                    fresh = datetime.now(timezone.utc) - at < refresh_checked_after
+                except ValueError:
+                    pass
+            if not fresh:
+                cursor.execute("INSERT OR REPLACE INTO related_checked (series_id, source_type, checked_at) VALUES (?, ?, ?)",
+                               (series_id, source_type, now))
         ok = True
     finally:
         release_db(conn, commit=ok)
@@ -161,7 +191,9 @@ def record(series_id, source_type, related):
     chapters were fetched. Never raises - the chapter scan mustn't fail
     over its Related list."""
     try:
-        _save(source_type, {series_id: _prepare(source_type, related or [])})
+        # checked_at only needs to stay under needs_check's one-day age
+        _save(source_type, {series_id: _prepare(source_type, related or [])},
+              refresh_checked_after=timedelta(hours=12))
     except Exception as e:
         print(f"[Related] Couldn't record {source_type} relations for series {series_id}: {e}")
 
