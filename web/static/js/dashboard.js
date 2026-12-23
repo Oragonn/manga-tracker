@@ -115,14 +115,14 @@ const state = {
 	status: 'reading',
 	sort: 'unread_first',
 	dir: 'asc',
-	type: [],
+	type: [], // values; a leading '-' excludes ('-manhua'), see setupIncludeExcludeSelect
 	genre: [],
 	rating: [
 		{ name: 'mature', mode: 'exclude' },
 		{ name: 'explicit', mode: 'exclude' }
 	],
-	pubStatus: [],
-	readableOn: [],
+	pubStatus: [], // same format as type
+	readableOn: [], // same format as type
 	customTags: [], // custom_tags.id list, simple include-only (no exclude mode)
 	allSeries: [], // Store fetched series
 	hasLoadedOnce: false, // Track if initial load completed
@@ -314,18 +314,7 @@ function applyFilterBookmarkState(fs) {
 		#mobile-filter-genre-container .rating-checkbox
 	`).forEach(cb => { delete cb.dataset.mode; });
 
-	state.type.forEach(v => {
-		document.querySelectorAll(`#filter-type-container input[value="${v}"], #mobile-filter-type-container input[value="${v}"]`)
-			.forEach(cb => { cb.checked = true; });
-	});
-	state.pubStatus.forEach(v => {
-		document.querySelectorAll(`#filter-pub-status-container input[value="${v}"], #mobile-filter-pub-status-container input[value="${v}"]`)
-			.forEach(cb => { cb.checked = true; });
-	});
-	state.readableOn.forEach(v => {
-		document.querySelectorAll(`#filter-readable-on-container input[value="${v}"], #mobile-filter-readable-on-container input[value="${v}"]`)
-			.forEach(cb => { cb.checked = true; });
-	});
+	syncIncludeExcludeCheckboxes();
 	state.genre.forEach(g => {
 		document.querySelectorAll(`#filter-genre-container .genre-list-section input[value="${g.name}"], #mobile-filter-genre-container .genre-list-section input[value="${g.name}"]`)
 			.forEach(cb => { cb.dataset.mode = g.mode; });
@@ -4897,8 +4886,9 @@ function updateTriggerText(trigger, selected, labelMap = null, defaultText = 'Se
 	if (selected.length === 0) {
 		trigger.textContent = defaultText;
 	} else if (selected.length === 1) {
-		const value = selected[0];
-		trigger.textContent = labelMap?.[value] || value;
+		const excluded = selected[0].startsWith('-');
+		const value = excluded ? selected[0].slice(1) : selected[0];
+		trigger.textContent = (excluded ? 'Not ' : '') + (labelMap?.[value] || value);
 	} else {
 		trigger.textContent = `${selected.length} Selected`;
 	}
@@ -4910,6 +4900,46 @@ function closeAllMultiSelectMenus(exceptMenu = null) {
 			menu.classList.add('hidden');
 		}
 	});
+}
+
+// The Content Type, Publication Status and Readable On checkboxes (desktop +
+// mobile) are 3-state like the tags: data-mode driven, not .checked. This redraws them from state.
+function syncIncludeExcludeCheckboxes() {
+	[['type', 'filter-type-container'], ['pubStatus', 'filter-pub-status-container'], ['readableOn', 'filter-readable-on-container']].forEach(([stateKey, id]) => {
+		document.querySelectorAll(`#${id} input[type="checkbox"], #mobile-${id} input[type="checkbox"]`).forEach(cb => {
+			cb.checked = false;
+			if (state[stateKey].includes(cb.value)) cb.dataset.mode = 'include';
+			else if (state[stateKey].includes(`-${cb.value}`)) cb.dataset.mode = 'exclude';
+			else delete cb.dataset.mode;
+		});
+	});
+}
+
+// setupStaticMultiSelect, but each option cycles off → include → exclude → off
+function setupIncludeExcludeSelect(trigger, menu, checkboxes, stateKey, labelMap, defaultText) {
+	setupStaticMultiSelect(trigger, menu, checkboxes, stateKey, labelMap, defaultText);
+
+	checkboxes.forEach(cb => {
+		cb.parentElement.addEventListener('click', (e) => {
+			e.preventDefault(); // also keeps the plain checkbox 'change' handler from firing
+			const included = cb.value;
+			const excluded = `-${cb.value}`;
+			const wasIncluded = state[stateKey].includes(included);
+			const wasExcluded = state[stateKey].includes(excluded);
+			state[stateKey] = state[stateKey].filter(v => v !== included && v !== excluded);
+			if (wasIncluded) state[stateKey].push(excluded);
+			else if (!wasExcluded) state[stateKey].push(included);
+			state.page = 1;
+			syncIncludeExcludeCheckboxes();
+			updateTriggerText(trigger, state[stateKey], labelMap, defaultText);
+			loadPage();
+		});
+	});
+	// Runs after setupStaticMultiSelect's own handlers, which set the state
+	menu.querySelectorAll('.btn-select-all, .btn-select-none').forEach(btn => {
+		btn.addEventListener('click', syncIncludeExcludeCheckboxes);
+	});
+	syncIncludeExcludeCheckboxes();
 }
 
 function setupStaticMultiSelect(trigger, menu, checkboxes, stateKey, labelMap = null, defaultText = 'Select') {
@@ -5210,7 +5240,7 @@ document.addEventListener('DOMContentLoaded', () => {
 	const typeTrigger = document.getElementById('filter-type-trigger');
 	const typeMenu = document.querySelector('#filter-type-container .multi-select-menu');
 	const typeCheckboxes = typeMenu.querySelectorAll('input[type="checkbox"]');
-	setupStaticMultiSelect(typeTrigger, typeMenu, typeCheckboxes, 'type', {
+	setupIncludeExcludeSelect(typeTrigger, typeMenu, typeCheckboxes, 'type', {
 		'manga': 'Manga',
 		'manhwa': 'Manhwa',
 		'manhua': 'Manhua',
@@ -5221,7 +5251,7 @@ document.addEventListener('DOMContentLoaded', () => {
 	const readableOnTrigger = document.getElementById('filter-readable-on-trigger');
 	const readableOnMenu = document.querySelector('#filter-readable-on-container .multi-select-menu');
 	const readableOnCheckboxes = readableOnMenu.querySelectorAll('input[type="checkbox"]');
-	setupStaticMultiSelect(readableOnTrigger, readableOnMenu, readableOnCheckboxes, 'readableOn', {
+	setupIncludeExcludeSelect(readableOnTrigger, readableOnMenu, readableOnCheckboxes, 'readableOn', {
 		'mangadex': 'MangaDex',
 		'kagane': 'Kagane',
 		'atsu': 'Atsumaru',
@@ -5488,7 +5518,7 @@ document.addEventListener('DOMContentLoaded', () => {
 	const pubStatusTrigger = document.getElementById('filter-pub-status-trigger');
 	const pubStatusMenu = document.querySelector('#filter-pub-status-container .multi-select-menu');
 	const pubStatusCheckboxes = pubStatusMenu.querySelectorAll('input[type="checkbox"]');
-	setupStaticMultiSelect(pubStatusTrigger, pubStatusMenu, pubStatusCheckboxes, 'pubStatus', {
+	setupIncludeExcludeSelect(pubStatusTrigger, pubStatusMenu, pubStatusCheckboxes, 'pubStatus', {
 		'reading': 'Reading',
 		'completed': 'Completed',
 		'on_hold': 'On Hold',
@@ -8393,6 +8423,7 @@ document.addEventListener('DOMContentLoaded', () => {
 #filter-pub-status-container input[type="checkbox"],
 #filter-readable-on-container input[type="checkbox"]
 `).forEach(cb => cb.checked = false);
+		syncIncludeExcludeCheckboxes();
 		// Genre checkboxes are also 3-state (data-mode driven, not .checked) --
 		// clearing .checked above does nothing for them, which left the
 		// red X / gray check styling stuck on screen after a reset.
@@ -9305,7 +9336,7 @@ function createFilterDrawer() {
   const mobileTypeTrigger = document.getElementById('mobile-filter-type-trigger');
   const mobileTypeMenu = document.querySelector('#mobile-filter-type-container .multi-select-menu');
   const mobileTypeCheckboxes = mobileTypeMenu.querySelectorAll('input[type="checkbox"]');
-  setupStaticMultiSelect(mobileTypeTrigger, mobileTypeMenu, mobileTypeCheckboxes, 'type', {
+  setupIncludeExcludeSelect(mobileTypeTrigger, mobileTypeMenu, mobileTypeCheckboxes, 'type', {
     'manga': 'Manga',
     'manhwa': 'Manhwa',
     'manhua': 'Manhua',
@@ -9561,7 +9592,7 @@ function createFilterDrawer() {
   const mobilePubStatusTrigger = document.getElementById('mobile-filter-pub-status-trigger');
   const mobilePubStatusMenu = document.querySelector('#mobile-filter-pub-status-container .multi-select-menu');
   const mobilePubStatusCheckboxes = mobilePubStatusMenu.querySelectorAll('input[type="checkbox"]');
-  setupStaticMultiSelect(mobilePubStatusTrigger, mobilePubStatusMenu, mobilePubStatusCheckboxes, 'pubStatus', {
+  setupIncludeExcludeSelect(mobilePubStatusTrigger, mobilePubStatusMenu, mobilePubStatusCheckboxes, 'pubStatus', {
     'reading': 'Reading',
     'completed': 'Completed',
     'on_hold': 'On Hold',
@@ -9573,7 +9604,7 @@ function createFilterDrawer() {
   const mobileReadableOnTrigger = document.getElementById('mobile-filter-readable-on-trigger');
   const mobileReadableOnMenu = document.querySelector('#mobile-filter-readable-on-container .multi-select-menu');
   const mobileReadableOnCheckboxes = mobileReadableOnMenu.querySelectorAll('input[type="checkbox"]');
-  setupStaticMultiSelect(mobileReadableOnTrigger, mobileReadableOnMenu, mobileReadableOnCheckboxes, 'readableOn', {
+  setupIncludeExcludeSelect(mobileReadableOnTrigger, mobileReadableOnMenu, mobileReadableOnCheckboxes, 'readableOn', {
     'mangadex': 'MangaDex',
     'kagane': 'Kagane',
     'atsu': 'Atsumaru',
@@ -9822,6 +9853,7 @@ function resetMobileFilters() {
     #mobile-filter-pub-status-container input[type="checkbox"],
     #mobile-filter-readable-on-container input[type="checkbox"]
   `).forEach(cb => cb.checked = false);
+  syncIncludeExcludeCheckboxes();
   // Genre checkboxes are also 3-state (data-mode driven, not .checked) --
   // clearing .checked above does nothing for them, which left the red X /
   // gray check styling stuck on screen after a reset.

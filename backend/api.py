@@ -1880,6 +1880,13 @@ def api_related_series_hide():
 
 # === Existing Routes (unchanged) ===
 
+def _split_include_exclude(value):
+    """'manga,-manhua' -> (['manga'], ['manhua']): a leading '-' excludes."""
+    values = [v.strip() for v in value.split(',')]
+    include = [v for v in values if v and not v.startswith('-')]
+    exclude = [v[1:] for v in values if v.startswith('-') and len(v) > 1]
+    return include, exclude
+
 @app.route('/api/series')
 def api_series():
     from .database import get_db, release_db
@@ -1919,13 +1926,12 @@ def api_series():
         status_where.append("status = ?")
         status_params.append(status_filter)
 
-    # Type filter (multi-select)
-    type_filter = request.args.get('type', '').strip()
-    if type_filter:
-        type_list = [t.strip() for t in type_filter.split(',') if t.strip()]
+    # Type filter - ANY of the included types, NONE of the excluded ones
+    include_types, exclude_types = _split_include_exclude(request.args.get('type', ''))
+    for type_list, operator in ((include_types, 'IN'), (exclude_types, 'NOT IN')):
         if type_list:
             placeholders = ','.join(['?'] * len(type_list))
-            where_parts.append(f"source_type IN ({placeholders})")
+            where_parts.append(f"COALESCE(source_type, 'other') {operator} ({placeholders})")
             params.extend(type_list)
 
     # Genre and Rating filters with individual include/exclude modes
@@ -1990,25 +1996,25 @@ def api_series():
             rating_where.append(f"content_rating NOT IN ({placeholders})")
             rating_params.extend(exclude_ratings)
 
-    # Publication Status filter (multi-select)
-    pub_status_filter = request.args.get('pub_status', '').strip()
-    if pub_status_filter:
-        pub_status_list = [p.strip() for p in pub_status_filter.split(',') if p.strip()]
+    # Publication Status filter - same include/exclude rules as Type
+    include_pub, exclude_pub = _split_include_exclude(request.args.get('pub_status', ''))
+    for pub_status_list, operator in ((include_pub, 'IN'), (exclude_pub, 'NOT IN')):
         if pub_status_list:
             placeholders = ','.join(['?'] * len(pub_status_list))
-            where_parts.append(f"source_status IN ({placeholders})")
+            where_parts.append(f"COALESCE(source_status, '') {operator} ({placeholders})")
             params.extend(pub_status_list)
 
-    # Readable On filter
-    readable_on_filter = request.args.get('readable_on', '').strip()
-    if readable_on_filter:
-        readable_on_list = [s.strip() for s in readable_on_filter.split(',') if s.strip()]
-        if readable_on_list:
-            source_conditions = []
-            for source_type in readable_on_list:
-                source_conditions.append(f"EXISTS (SELECT 1 FROM series_sources WHERE series_sources.series_id = series.id AND series_sources.source_type = ?)")
-                params.append(source_type)
-            where_parts.append(f"({' OR '.join(source_conditions)})")
+    # Readable On filter - on ANY of the included sites, on NONE of the excluded ones
+    include_sites, exclude_sites = _split_include_exclude(request.args.get('readable_on', ''))
+    for site_list, operator in ((include_sites, 'EXISTS'), (exclude_sites, 'NOT EXISTS')):
+        if site_list:
+            placeholders = ','.join(['?'] * len(site_list))
+            where_parts.append(f"""{operator} (
+                SELECT 1 FROM series_sources
+                WHERE series_sources.series_id = series.id
+                AND series_sources.source_type IN ({placeholders})
+            )""")
+            params.extend(site_list)
 
     # Custom tags filter (OR semantics, like ratings' include list -- a
     # series matches if it has ANY of the selected tags)
