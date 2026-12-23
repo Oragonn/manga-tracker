@@ -15,6 +15,7 @@
 import asyncio
 import base64
 import concurrent.futures
+import contextlib
 import json
 import os
 import re
@@ -28,7 +29,7 @@ from .source_links import kagane_base, KAGANE_HOST_PATTERN
 
 _CHALLENGE_TITLE_MARKERS = (
     'un instant', 'just a moment', 'un momento', 'momento',
-    'nur einen moment', 'un attimo', 'loading',
+    'nur einen moment', 'un attimo', 'ci siamo quasi', 'even geduld', 'loading',
 )
 
 # Cover images are behind the same Cloudflare Turnstile challenge as the API,
@@ -49,6 +50,15 @@ _COVER_CONTENT_TYPE_EXT = {
 # Seconds get_series_info(with_gallery=True) may spend downloading gallery
 # covers, on top of the normal fetch (see KaganeBrowserClient._download_gallery).
 _GALLERY_TIME_BUDGET = 45
+
+# After this many fetches in a row failed because of Kagane itself (stuck on
+# Cloudflare's challenge, not answering, 5xx), scans stop trying and fail at
+# once; only the 30-minute site check still tries, and the first fetch that
+# works lets scans through again. Without it every Kagane series spent ~110s
+# running the challenge and relaunching Firefox, back to back around the
+# clock (2026-12), which slowed the whole server down and stretched one
+# scheduler tick to hours.
+_FAILURES_BEFORE_STOPPING = 3
 
 _FETCH_IMAGE_AS_DATA_URL_JS = """async (url) => {
     try {
@@ -107,7 +117,12 @@ def parse_mirror_list(html):
 
 class KaganeHTTPError(RuntimeError):
     """Kagane answered with an HTTP error page instead of JSON, or didn't
-    answer at all - its side, so a fresh browser won't help."""
+    answer at all - its side, so a fresh browser won't help. site_down:
+    whether that says the site is broken, not just this one series."""
+
+    def __init__(self, message, site_down=False):
+        super().__init__(message)
+        self.site_down = site_down
 
 
 class KaganeBrowserClient:
@@ -115,6 +130,9 @@ class KaganeBrowserClient:
         self.lock = threading.Lock()
         self.last_call = 0
         self.min_delay = 0.9  # seconds between requests
+        self._failures = 0  # fetches in a row Kagane itself failed
+        self._last_failure = ''
+        self._site_check = threading.local()  # .active: see as_site_check
 
         self._loop = None
         self._camoufox_cm = None
@@ -189,14 +207,15 @@ class KaganeBrowserClient:
         if any(marker in title.lower() for marker in _CHALLENGE_TITLE_MARKERS):
             return None
         return KaganeHTTPError(f"Kagane answered HTTP {resp.status}"
-                               f"{f' ({title})' if title else ''} at {url}")
+                               f"{f' ({title})' if title else ''} at {url}",
+                               site_down=resp.status >= 500 or resp.status in (403, 429))
 
     async def _wait_for_json(self, url, timeout, navigations):
         try:
             await self._page.goto(url, timeout=timeout * 1000, wait_until="domcontentloaded")
         except PlaywrightTimeoutError:
             # Not even the challenge page came back: Kagane isn't answering
-            raise KaganeHTTPError(f"Kagane didn't answer within {timeout}s at {url}")
+            raise KaganeHTTPError(f"Kagane didn't answer within {timeout}s at {url}", site_down=True)
         # Sent off to another site (down or moved) - no <pre> to wait for
         from .trackers.redirects import redirect_error
         moved = redirect_error(url, self._page.url)
@@ -244,6 +263,25 @@ class KaganeBrowserClient:
             future.cancel()
             raise
 
+    @contextlib.contextmanager
+    def as_site_check(self):
+        """Fetches made by this thread inside this block go out even while
+        scans are stopped (_FAILURES_BEFORE_STOPPING): the site check is what
+        finds out that Kagane works again."""
+        self._site_check.active = True
+        try:
+            yield
+        finally:
+            self._site_check.active = False
+
+    def _park(self):
+        """Leave whatever page a probe ended on: a Cloudflare challenge left
+        open keeps running its scripts (and the CPU) until the next fetch."""
+        try:
+            self._run_coro(self._page.goto('about:blank'), timeout=10)
+        except Exception:
+            pass
+
     def get_series_info(self, series_id, with_gallery=False):
         """
         Fetch series metadata and chapters via Kagane's API using a
@@ -265,6 +303,9 @@ class KaganeBrowserClient:
             # Checked once the lock is ours: a pause made while this fetch
             # was queued behind another still stops it
             ensure_not_paused('kagane')
+            if self._failures >= _FAILURES_BEFORE_STOPPING and not getattr(self._site_check, 'active', False):
+                raise RuntimeError("Kagane isn't working - not tried again until a site check "
+                                   f"gets through ({self._last_failure})")
             last_error = None
             # kagane.to's Turnstile occasionally just doesn't clear within the
             # navigation window on the first try (not specific to any one
@@ -282,11 +323,13 @@ class KaganeBrowserClient:
                 self.last_call = time.time()
 
                 try:
-                    return self._run_coro(
+                    info = self._run_coro(
                         self._fetch_all_async(series_id, with_gallery=with_gallery),
                         # The gallery's own time budget rides on top of the base allowance
                         timeout=90 + (_GALLERY_TIME_BUDGET + 15 if with_gallery else 0)
                     )
+                    self._failures = 0
+                    return info
                 except Exception as e:
                     last_error = e
                     # Kagane itself answered with an error: a fresh browser
@@ -297,6 +340,13 @@ class KaganeBrowserClient:
                         self._run_coro(self._reinit_browser())
                     except Exception:
                         pass
+
+            # An HTTP error about one series (removed: 404) isn't the site failing
+            if not isinstance(last_error, KaganeHTTPError) or last_error.site_down:
+                self._failures += 1
+                self._last_failure = str(last_error) or type(last_error).__name__
+                if self._failures == _FAILURES_BEFORE_STOPPING:
+                    print("[Kagane] Failed several times in a row - scans leave it alone until a site check gets through")
 
             try:
                 from .error_logger import log_error
@@ -321,6 +371,8 @@ class KaganeBrowserClient:
                 return self._run_coro(browser_page_loads(self._page, url), timeout=100)
             except Exception:
                 return False
+            finally:
+                self._park()
 
     def probe_domain(self, domain, series_id=None):
         """Can Kagane be used on `domain`? Its home page must load and be
@@ -337,6 +389,8 @@ class KaganeBrowserClient:
                 return self._run_coro(self._probe_async(domain, series_id), timeout=120)
             except Exception as e:
                 return {'ok': False, 'why': str(e).splitlines()[0] if str(e) else type(e).__name__, 'mirrors': []}
+            finally:
+                self._park()
 
     async def _probe_async(self, domain, series_id):
         from .site_health import browser_page_loads

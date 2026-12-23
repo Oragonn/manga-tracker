@@ -52,7 +52,8 @@ _USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHT
 # connection) rather than answering something wrong about one series
 _NOT_ANSWERING = re.compile(
     r"timed? ?out|timeout|didn't answer|max retries exceeded|failed to establish"
-    r"|connection (?:aborted|refused|reset)|name or service not known|getaddrinfo failed",
+    r"|connection (?:aborted|refused|reset)|name or service not known|getaddrinfo failed"
+    r"|stuck on cloudflare|has blocked this ip",
     re.IGNORECASE)
 CHECK_INTERVAL = timedelta(minutes=30)
 _REFERENCES_TRIED = 2

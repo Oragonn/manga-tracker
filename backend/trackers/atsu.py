@@ -21,8 +21,49 @@ _session.headers.update({
 
 _last_call = 0
 _last_call_lock = threading.Lock()
-_MIN_DELAY = 0.4
+# 1s apart: the server shares its IP address with the browser you read in, so
+# a burst of scans can get you blocked there too
+_MIN_DELAY = 1.0
 _MAX_RETRIES = 3
+
+# Cloudflare's "Sorry, you have been blocked" (a 403 on the API): every
+# request is held back for a while instead of keeping the block going, longer
+# each time it's still there - same as Comix (camoufox_comix.py)
+_BLOCK_PAUSE = 3600  # seconds
+_BLOCK_PAUSE_MAX = 6 * 3600
+_block_lock = threading.Lock()
+_blocked_until = 0
+_block_pause = _BLOCK_PAUSE
+
+
+class AtsuBlocked(RuntimeError):
+    """Atsumaru's Cloudflare has blocked this IP address - nothing is sent
+    to it until the pause is over."""
+
+
+def _blocked_error():
+    return AtsuBlocked("Atsumaru has blocked this IP address (Cloudflare) - requests paused until "
+                       + time.strftime('%H:%M', time.localtime(_blocked_until)))
+
+
+def _check_block_pause():
+    if time.time() < _blocked_until:
+        raise _blocked_error()
+
+
+def _note_answer(resp):
+    """Start (or lengthen) the pause if this API answer is a block."""
+    global _blocked_until, _block_pause
+    with _block_lock:
+        if resp.status_code == 403:
+            # Several scans run at once: only the first one's 403 counts
+            if time.time() >= _blocked_until:
+                _blocked_until = time.time() + _block_pause
+                _block_pause = min(_block_pause * 2, _BLOCK_PAUSE_MAX)
+                print(f"[Atsumaru] {_blocked_error()}")
+            raise _blocked_error()
+        if resp.status_code == 200 and time.time() >= _blocked_until:
+            _block_pause = _BLOCK_PAUSE
 
 CDN_BASE = "https://cdn.atsu.moe/static/"
 
@@ -42,6 +83,7 @@ def _delayed_get(url, **kwargs):
         # to be atomic or two threads can both see a stale _last_call and
         # fire requests back-to-back, defeating the rate limit.
         with _last_call_lock:
+            _check_block_pause()
             now = time.time()
             if now - _last_call < _MIN_DELAY:
                 time.sleep(_MIN_DELAY - (now - _last_call))
@@ -51,8 +93,11 @@ def _delayed_get(url, **kwargs):
             if resp.status_code == 429:
                 time.sleep(2 ** attempt)
                 continue
+            # The CDN's 403s are about one image, not a block
+            if url.startswith('https://atsu.moe/'):
+                _note_answer(resp)
             return resp
-        except (SiteRedirectError, SitePaused):
+        except (SiteRedirectError, SitePaused, AtsuBlocked):
             raise
         except Exception:
             if attempt == _MAX_RETRIES - 1:

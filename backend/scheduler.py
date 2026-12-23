@@ -219,6 +219,15 @@ class MangaScheduler:
     # inside a single 60s tick instead of dribbling out over many ticks.
     CONCURRENT_SCAN_WORKERS = 8
 
+    # Most series other than "reading" scanned per tick; the rest wait for
+    # the next one. Whatever gets thousands due at once (a restart, a slow
+    # tick) would otherwise be sent out as one long burst - ~3,000 requests to
+    # each of MangaDex and Atsumaru, every 3 hours from then on since they
+    # all fall due together again - with "reading" stuck waiting behind it.
+    # Plan to Read needs ~10 a minute to be done every 3 hours; this gives
+    # about twice that.
+    MAX_OTHER_SERIES_PER_TICK = 60
+
     def _run(self):
         from .database import get_db, release_db  # Ensure consistent import
         while self.active:
@@ -246,6 +255,9 @@ class MangaScheduler:
                     self.STATUS_SCAN_PRIORITY.get(row[1], 4),
                     row[2] or ''
                 ))
+                reading = [row for row in due if row[1] == 'reading']
+                others = [row for row in due if row[1] != 'reading']
+                due = reading + others[:self.MAX_OTHER_SERIES_PER_TICK]
 
                 # Snapshot this tick's batch size per status for the
                 # /scheduler page's progress bar. Scoped to just this tick -
@@ -1367,6 +1379,11 @@ class MangaScheduler:
     def fetch_for_site_check(self, source):
         """One source fetched exactly as a scan does - the site check's probe
         (no series_id: nothing about the series gets recorded)."""
+        if source['source_type'] == 'kagane':
+            # Goes out even while scans leave a broken Kagane alone
+            from .camoufox_kagane import kagane_browser
+            with kagane_browser.as_site_check():
+                return self._fetch_source_chapters(source)
         return self._fetch_source_chapters(source)
 
     def stop(self):
